@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   update:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -27,6 +27,8 @@ jobs:
 
       - name: Check PyPI for a newer version
         id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           latest=$(curl -fsSL https://pypi.org/pypi/onboard-memory-mcp/json \
@@ -35,12 +37,29 @@ jobs:
             | head -1 | sed -E 's/^onboard_memory_mcp-([0-9.]+)\.tar\.gz$/\1/')
           echo "latest=$latest"   >> "$GITHUB_OUTPUT"
           echo "current=$current" >> "$GITHUB_OUTPUT"
-          if [ "$latest" != "$current" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
           echo "onboard: current=$current latest=$latest"
+          if [ "$latest" = "$current" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Preserve the exact candidate awaiting approval/testing. Regenerating
+          # dependencies daily would replace its SHA and invalidate prior checks.
+          # A failed API lookup must stop the job, not masquerade as "no PR".
+          branch="onboard-memory-${latest}"
+          pr=$(gh pr list --state open --head "$branch" --base main \
+            --json number,url,headRefOid \
+            --jq '.[0] | select(. != null) | [.number, .url, .headRefOid] | @tsv')
+          if [ -n "$pr" ]; then
+            IFS=$'\t' read -r number pr_url head_sha <<< "$pr"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            {
+              printf '## On_Board %s is awaiting release\n\n' "$latest"
+              printf 'Preserved PR #%s: %s\n\nHead SHA: %s\n\n' "$number" "$pr_url" "$head_sha"
+              printf 'Approve any pending workflow, pass macOS ARM and Linux acceptance tests, then publish this exact SHA through the release workflow.\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Bump url, sha256 and Python resources
         if: steps.check.outputs.changed == 'true'
@@ -88,15 +107,13 @@ jobs:
           git add Formula/onboard-memory.rb
           git commit -m "onboard-memory ${VERSION}"
           git push -u origin "$branch" --force
-          # Do NOT `|| echo "PR already exists"`. That masked the real error for as
-          # long as this workflow has existed: the run went green while gh had
-          # failed with "GitHub Actions is not permitted to create or approve pull
-          # requests", so nobody learned the branch was pushed and abandoned.
-          # Only an already-open PR is tolerated, and it is checked, not assumed.
-          if gh pr view "$branch" --json number >/dev/null 2>&1; then
-            echo "PR for $branch already open; branch updated in place."
-          else
-            gh pr create --title "onboard-memory ${VERSION}" \
-              --body "Automated bump to onboard-memory-mcp ${VERSION} (url, sha256, resources regenerated from PyPI)." \
-              --head "$branch" --base main
-          fi
+          # The check step established that no open PR exists. Surface creation
+          # errors instead of hiding authorization/API failures as an existing PR.
+          pr_url=$(gh pr create --title "onboard-memory ${VERSION}" \
+            --body "Automated bump to onboard-memory-mcp ${VERSION} (url, sha256, resources regenerated from PyPI)." \
+            --head "$branch" --base main)
+          {
+            printf '## On_Board %s candidate created\n\n' "$VERSION"
+            printf '%s\n\nHead SHA: %s\n\n' "$pr_url" "$(git rev-parse HEAD)"
+            printf 'Approve any pending workflow, pass macOS ARM and Linux acceptance tests, then publish this exact SHA through the release workflow.\n'
+          } >> "$GITHUB_STEP_SUMMARY"

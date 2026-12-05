@@ -58,6 +58,17 @@ gh workflow run update-formula.yml --repo swisspra/homebrew-tap
 
 The updater exempts only the newly verified main package from Homebrew's release
 cooldown. Its dependencies retain the normal cooldown.
+The metadata updater uses Linux; native builds still verify macOS ARM and Linux.
+
+An updater success means that a release PR is prepared, not that the formula has
+been published. If a PR for that version is already open, the updater preserves
+its head and resources instead of force-pushing a new commit every day. The run
+summary links to the pending PR and records the head to review.
+
+PRs created or updated using `GITHUB_TOKEN` require workflow approval. On the PR,
+select **Approve workflows to run** when shown. An `action_required` run with no
+jobs is awaiting approval; it is not a successful build. Approve and test the
+current head before publishing it.
 
 Native resources rely on the formula's declared `pkgconf`/Rust build tools and
 OpenSSL 3/Python 3.12 dependencies. CFFI uses system libffi on macOS and Homebrew
@@ -68,10 +79,22 @@ Documentation/workflow-only PRs run tap-syntax checks without requiring bottles.
 Added or modified Ruby formulas still require successful bottle builds and
 artifacts on each bottle target; missing artifacts remain a hard failure.
 
-After reviewing the generated PR and all `brew test-bot` platform checks pass,
-publish its bottles and formula using the exact reviewed head commit:
+The formula acceptance test checks both CLI names report the formula version,
+starts the installed MCP server over stdio in both automatic and legacy protocol
+modes, and lists/reads its three native resources in a fresh project without
+creating `.agent-mem`. These tests run on macOS ARM and x86_64 Linux as part of
+the native bottle checks.
+
+After reviewing the generated PR, verify that all `brew test-bot` platform
+checks passed for its current head and that both `bottles_macos-26` and
+`bottles_ubuntu-latest` artifacts exist. Keep the PR open; publish its bottles
+and formula using that exact reviewed and tested head commit:
 
 ```sh
 gh workflow run publish.yml --repo swisspra/homebrew-tap \
   -f pull_request=PR_NUMBER -f head_sha=REVIEWED_HEAD_SHA
 ```
+
+The publisher applies the PR, adds the bottle commit, and pushes `main`. Verify
+that the release has both platform bottles and that `main` reports the new
+source version and bottle tag before considering the Homebrew release complete.
