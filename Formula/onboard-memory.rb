@@ -3,15 +3,9 @@ class OnboardMemory < Formula
 
   desc "Shared-memory MCP server for multi-agent project coordination"
   homepage "https://github.com/swisspra/On_Board"
-  url "https://files.pythonhosted.org/packages/24/9d/226933a22cce666ff81827081d85753c48cf6d75ee0c502fb76ded66dd50/onboard_memory_mcp-4.1.1.tar.gz"
-  sha256 "f948ff69623638c66bd6addfa88dbbebba541ab8fc116905a9e0351f594f3300"
+  url "https://files.pythonhosted.org/packages/36/e1/88f210cd048b56c05503d6a57d27664153b4ac3e11661688125c21c1057f/onboard_memory_mcp-4.2.0.tar.gz"
+  sha256 "681aca54093b9a223be48f531775f87806916b90ed65aba5e4de12cb361f1991"
   license "Apache-2.0"
-
-  bottle do
-    root_url "https://github.com/swisspra/homebrew-tap/releases/download/onboard-memory-4.1.1"
-    sha256 cellar: :any, arm64_tahoe:  "ba33f6cac5b809702141910a9350ef52938e409427e93675dbd91e615db0e62a"
-    sha256 cellar: :any, x86_64_linux: "6c226aea8d48da9dc5c38e2865120a8c04565acf80b919f2f63122e11824b772"
-  end
 
   depends_on "pkgconf" => :build
   depends_on "rust" => :build # builds the cryptography extension
@@ -209,7 +203,51 @@ class OnboardMemory < Formula
   test do
     assert_path_exists bin/"onboard-memory-mcp"
     assert_path_exists bin/"onboard-memory"
-    # server.py must import with all deps (cryptography, mcp, pydantic, ...) present
-    system libexec/"bin/python", "-c", "import server; assert hasattr(server, 'mcp')"
+    (testpath/"smoke.py").write <<~PYTHON
+      import asyncio
+      import json
+      import os
+      from pathlib import Path
+      import signal
+      import subprocess
+      import sys
+      from importlib.metadata import version
+
+      from mcp import Client
+      from mcp.client.stdio import StdioServerParameters
+
+      signal.alarm(90)
+      commands, expected = sys.argv[1:3], sys.argv[3]
+      installed = version("onboard-memory-mcp")
+      assert installed == expected, (installed, expected)
+      for command in commands:
+          result = subprocess.run([command, "--version"], capture_output=True, text=True, timeout=15)
+          assert result.returncode == 0, result.stderr
+          assert result.stdout.strip() == f"onboard-memory-mcp {expected}", result.stdout
+
+      project = Path.cwd()
+      env = dict(os.environ, AGENT_PROJECT_DIR=str(project), AGENT_MEM_VECTOR_BACKEND="none")
+      env.pop("PYTHONPATH", None)
+      uris = {"onboard://project", "onboard://tickets", "onboard://memory/summary"}
+
+      async def exercise(mode):
+          params = StdioServerParameters(command=commands[0], args=[], env=env, cwd=str(project))
+          async with Client(params, mode=mode) as client:
+              listed = await client.list_resources()
+              assert {str(item.uri) for item in listed.resources} == uris
+              for uri in sorted(uris):
+                  result = await client.read_resource(uri)
+                  assert result.contents[0].mime_type == "application/json", uri
+                  assert json.loads(result.contents[0].text)["initialized"] is False, uri
+
+      async def main():
+          for mode in ("auto", "legacy"):
+              await asyncio.wait_for(exercise(mode), timeout=30)
+              assert not (project / ".agent-mem").exists(), mode
+
+      asyncio.run(main())
+    PYTHON
+    system libexec/"bin/python", "-I", testpath/"smoke.py",
+           bin/"onboard-memory-mcp", bin/"onboard-memory", version.to_s
   end
 end

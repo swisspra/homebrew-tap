@@ -10,6 +10,7 @@ jobs:
   test-bot:
     name: ${{ matrix.os == 'macos-15-intel' && 'Tap syntax (Intel macOS)' || format('Tap checks ({0})', matrix.os) }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ macos-15-intel, macos-26 ]
         include:
@@ -41,6 +42,15 @@ jobs:
       - run: brew test-bot --only-cleanup-before
 
       - run: brew test-bot --only-setup
+
+      - name: Test updater decisions
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          brew install python@3.12
+          python_prefix=$(brew --prefix python@3.12)
+          export PATH="$python_prefix/libexec/bin:$PATH"
+          tap_repository=$(brew --repository "$GITHUB_REPOSITORY")
+          python3 -B -m unittest discover -s "$tap_repository/.github/tests" -p 'test_*.py' -v
 
       - run: brew test-bot --only-tap-syntax
 
